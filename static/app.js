@@ -225,18 +225,23 @@ download.addEventListener('click', async () => {
       const current = await request('jobs/' + task.id);
       if (active !== task) return;
       if (current.error) throw new Error(current.error);
+      if (current.streaming && current.stage === 'downloading' && !task.streaming) {
+        task.streaming = true;
+        save.href = '/api/files/' + task.id;
+        save.click();
+      }
       if (current.stage === 'ready') {
         save.href = '/api/files/' + task.id;
         $('#file-info').textContent = 'Файл готов (' + size(current) + ').';
         $('#ready').hidden = false;
         expiryTimer = setTimeout(resetResult, 15 * 60 * 1000);
         $('#status').textContent = 'Файл готов к скачиванию.';
-        save.click();
+        if (!task.streaming) save.click();
         remember(analysis, format);
         break;
       }
       progress(current.stage, current.percent);
-      await new Promise(resolve => setTimeout(resolve, 750));
+      await new Promise(resolve => setTimeout(resolve, task.streaming ? 750 : 300));
     }
   } catch (error) {
     if (active === task) {
