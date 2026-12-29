@@ -110,6 +110,21 @@ def local_media():
 
 
 class API(unittest.TestCase):
+    def test_video_containers(self):
+        with local_media() as (folder, ffmpeg, _):
+            source = folder / "source.mp4"
+            subprocess.run([ffmpeg, "-v", "error", "-i", "video.mp4", "-i", "sound.m4a",
+                            "-c", "copy", str(source)], cwd=folder, check=True)
+            for target in media.OUTPUTS:
+                with self.subTest(target=target):
+                    sample = folder / ("test-" + target + ".mp4")
+                    sample.write_bytes(source.read_bytes())
+                    video = media.convert_video(sample, target, {"duration": 1, "vcodec": "h264",
+                                                "acodec": "aac"}, lambda *_: None)
+                    self.assertEqual(video.suffix, "." + target)
+                    subprocess.run([ffmpeg, "-v", "error", "-i", str(video), "-map", "0:v:0",
+                                    "-map", "0:a:0", "-f", "null", "-"], check=True)
+
     def setUp(self):
         self.client = app.app.test_client()
         app.analyses.clear()
@@ -159,6 +174,7 @@ class API(unittest.TestCase):
             self.assertEqual(again.json, data)
             self.assertEqual(data["formats"][0]["quality"], 90)
             self.assertNotIn("127.0.0.1", resp.text)
+            self.assertEqual(self.client.post("/api/jobs", json={"id": data["id"], "format": "0", "output": "../bad"}).status_code, 422)
             self.assertEqual(self.client.post("/api/jobs", json={"id": data["id"], "format": "best"}).status_code, 422)
             start = self.client.post("/api/jobs", json={"id": data["id"], "format": data["formats"][0]["id"]})
             key = start.json["id"]
