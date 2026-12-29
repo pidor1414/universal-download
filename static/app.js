@@ -6,6 +6,38 @@ const url = $('#url');
 const find = $('#find');
 const result = $('#result');
 const quality = $('#quality');
+let output = '';
+const tabs = [...document.querySelectorAll('.settings-tabs button')];
+function switchTab(tab) {
+  for (const item of tabs) {
+    item.setAttribute('aria-selected', String(item === tab));
+    item.tabIndex = item === tab ? 0 : -1;
+    $('#' + item.getAttribute('aria-controls')).hidden = item !== tab;
+  }
+  updateSelection();
+}
+for (const tab of tabs) {
+  tab.onclick = () => switchTab(tab);
+  tab.onkeydown = event => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === 'Home' ? tabs[0] : event.key === 'End' ? tabs[1] : tabs.find(t => t !== tab);
+    switchTab(next);
+    next.focus();
+  };
+}
+function updateSelection() {
+  const source = analysis.formats[quality.selectedIndex];
+  const target = output || source.ext;
+  $('#chosen-quality').textContent = resolution(source);
+  $('#chosen-format').textContent = target;
+  for (const item of $('#outputs').children) {
+    item.setAttribute('aria-pressed', String(item.value === target));
+  }
+  message('#format-note', target !== source.ext
+    ? 'Исходный формат — ' + source.ext + '. После преобразования в ' + target + ' размер файла может измениться.'
+    : $('#format-panel').hidden ? '' : 'Исходный формат · без дополнительной конвертации');
+}
 const download = $('#download');
 const cover = $('#cover');
 const save = $('#save');
@@ -79,6 +111,19 @@ function renderVideo(info) {
     if (f.width && f.height) option.title = f.width + ' × ' + f.height;
     return option;
   }));
+  output = '';
+  $('#outputs').replaceChildren(...(info.outputs || [...new Set(info.formats.map(f => f.ext))]).map(ext => {
+    const button = document.createElement('button');
+    button.value = ext.toUpperCase();
+    button.textContent = button.value === 'WEBM' ? 'WebM' : button.value;
+    button.onclick = () => {
+      output = button.value;
+      resetResult();
+      updateSelection();
+    };
+    return button;
+  }));
+  switchTab(tabs[0]);
   result.hidden = false;
   $('#status').textContent = info.title + '. Выберите качество видео.';
   quality.focus({ preventScroll: true });
@@ -169,11 +214,12 @@ form.addEventListener('submit', async event => {
   }
 });
 
-quality.addEventListener('change', resetResult);
+quality.addEventListener('change', () => { resetResult(); updateSelection(); });
 const steps = {
   waiting: 'Ожидаем своей очереди…',
   preparing: 'Подключаемся к площадке…',
   downloading: 'Загружаем видео',
+  converting: 'Преобразуем видео…',
   finishing: 'Собираем файл…'
 };
 
@@ -186,7 +232,7 @@ function progress(stage, percent) {
 }
 
 function setBusy(busy) {
-  for (const control of [quality, download, url, find, $('#clear')]) control.disabled = busy;
+  for (const control of [quality, download, url, find, $('#clear'), ...$('#outputs').children]) control.disabled = busy;
   download.querySelector('span').textContent = busy ? 'Готовим' : 'Скачать';
   $('#progress').hidden = !busy;
   $('#recent').disabled = busy;
@@ -218,7 +264,7 @@ download.addEventListener('click', async () => {
   setBusy(true);
   const format = analysis.formats.find(f => f.id === quality.value);
   try {
-    const created = await request('jobs', { id: analysis.id, format: format.id });
+    const created = await request('jobs', { id: analysis.id, format: format.id, output: (output || format.ext).toLowerCase() });
     task.id = created.id;
     if (active !== task) return cancelJob(task.id);
     while (active === task) {
@@ -267,7 +313,7 @@ function readHistory() {
 
 function remember(info, format) {
   records = records.filter(record => record.url !== info.url);
-  records.unshift({ title: info.title, url: info.url, source: info.source, resolution: resolution(format) });
+  records.unshift({ title: info.title, url: info.url, source: info.source, resolution: resolution(format) + ' · ' + (output || format.ext) });
   records = records.slice(0, 20);
   try { localStorage.setItem(historyKey, JSON.stringify(records)); } catch {}
 }

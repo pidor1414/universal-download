@@ -65,10 +65,20 @@
             <p id="author" dir="auto"></p>
           </div>
         </div>
+        <div class="settings-tabs" role="tablist" aria-label="Параметры скачивания">
+          <button role="tab" id="quality-tab" aria-controls="quality-panel" aria-selected="true">Качество <b id="chosen-quality"></b></button>
+          <button role="tab" id="format-tab" aria-controls="format-panel" aria-selected="false" tabindex="-1">Формат <b id="chosen-format"></b></button>
+        </div>
         <div class="actions">
-          <label for="quality" class="select"><span>Качество</span><select id="quality"></select><svg><use href="#chevron"/></svg></label>
+          <div role="tabpanel" id="quality-panel" aria-labelledby="quality-tab">
+            <label for="quality" class="select"><span>Качество источника</span><select id="quality"></select><svg><use href="#chevron"/></svg></label>
+          </div>
+          <div role="tabpanel" id="format-panel" aria-labelledby="format-tab" hidden>
+            <div id="outputs"></div>
+          </div>
           <button id="download" class="primary"><svg><use href="#down"/></svg><span>Скачать</span></button>
         </div>
+        <p id="format-note" hidden></p>
         <div id="progress" hidden>
           <div class="progress-label"><span id="stage"></span><button id="cancel">Отменить</button></div>
           <progress aria-label="Подготовка видео" max="100"></progress>
