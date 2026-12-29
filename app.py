@@ -13,9 +13,10 @@ import tempfile
 import threading
 import time
 from urllib.request import urlopen
+from urllib.parse import quote
 import webbrowser
 
-from flask import Flask, abort, jsonify, request, send_file
+from flask import Flask, Response, abort, jsonify, request, send_file
 from waitress import create_server
 from werkzeug.exceptions import HTTPException
 
@@ -28,6 +29,8 @@ app.json.ensure_ascii = False
 pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="video")
 inspect_slots = threading.BoundedSemaphore(3)
 lock = threading.RLock()
+changes = threading.Condition(lock)
+lookup_locks = [threading.Lock() for _ in range(32)]
 TTL = 15 * 60
 last_request = time.monotonic()
 cache = tempfile.TemporaryDirectory(prefix="universal-download-", ignore_cleanup_errors=True)
@@ -37,7 +40,8 @@ cache = tempfile.TemporaryDirectory(prefix="universal-download-", ignore_cleanup
 class Analysis:
     url: str
     source: str
-    title: str
+    metadata: dict
+    snapshot: tuple = field(repr=False)
     formats: dict[str, Choice]
     expires: float = field(default_factory=lambda: time.monotonic() + TTL)
 
@@ -52,12 +56,21 @@ class Job:
     file: Path | None = None
     expires: float | None = None
     cancelled: bool = False
+    streaming: Path | None = None
+    length: int = 0
+    readers: int = 0
+
+    def offer_stream(self, path, length):
+        with lock:
+            self.streaming, self.length = path, length
 
     def update(self, stage, percent):
         with lock:
             if self.cancelled:
                 raise MediaError("Загрузка отменена.")
             self.stage, self.percent = stage, percent
+            if self.readers:
+                changes.notify_all()
 
 
 analyses: dict[str, Analysis] = {}
@@ -71,7 +84,7 @@ def expire():
             if analyses[key].expires <= now:
                 del analyses[key]
         for key, job in list(jobs.items()):
-            if job.expires and job.expires <= now:
+            if not job.readers and job.expires and job.expires <= now:
                 try:
                     if job.folder.exists():
                         shutil.rmtree(job.folder)
@@ -104,7 +117,8 @@ def run_job(job, analysis, choice):
     try:
         job.update("preparing", None)
         job.folder.mkdir()
-        result = prepare_video(analysis.url, analysis.source, choice, job.folder, job.update)
+        result = prepare_video(analysis.snapshot, analysis.source, choice, job.folder,
+                               job.update, job.offer_stream)
         with lock:
             job.update("ready", 100)
             job.file = result
@@ -112,11 +126,17 @@ def run_job(job, analysis, choice):
     except Exception as exc:
         if not isinstance(exc, MediaError):
             app.logger.exception("Ошибка подготовки файла")
-        shutil.rmtree(job.folder, ignore_errors=True)
         with lock:
+            if not job.readers:
+                shutil.rmtree(job.folder, ignore_errors=True)
+            if not job.cancelled:
+                for key, entry in list(analyses.items()):
+                    if entry is analysis:
+                        del analyses[key]
             job.error = str(exc) if isinstance(exc, MediaError) else "Не удалось подготовить файл. Проверьте свободное место и повторите попытку."
             job.stage = "error"
             job.expires = time.monotonic() + 60
+            changes.notify_all()
 
 
 @app.before_request
@@ -181,10 +201,24 @@ def payload():
 @app.post("/api/inspect")
 def inspect():
     source, url = normalize_link(payload().get("url", ""))
+    with lookup_locks[hash(url) % len(lookup_locks)]:
+        return lookup(source, url)
+
+
+def analysis_response(key, entry):
+    return jsonify(**entry.metadata, id=key, url=entry.url,
+                   formats=[f.public(i) for i, f in entry.formats.items()])
+
+
+def lookup(source, url):
+    with lock:
+        for key, entry in analyses.items():
+            if entry.url == url and entry.expires > time.monotonic():
+                return analysis_response(key, entry)
     if not inspect_slots.acquire(blocking=False):
         return jsonify(error="Уже проверяем несколько ссылок. Попробуйте через минуту."), 429
     try:
-        info, formats = inspect_video(url, source)
+        info, formats, snapshot = inspect_video(url, source)
     finally:
         inspect_slots.release()
     key = secrets.token_urlsafe(24)
@@ -192,8 +226,9 @@ def inspect():
     with lock:
         if len(analyses) >= 64:
             del analyses[next(iter(analyses))]
-        analyses[key] = Analysis(url, source, info["title"], options)
-    return jsonify(**info, id=key, url=url, formats=[f.public(i) for i, f in options.items()])
+        entry = Analysis(url, source, info, snapshot, options)
+        analyses[key] = entry
+    return analysis_response(key, entry)
 
 
 @app.post("/api/jobs")
@@ -210,7 +245,7 @@ def create_job():
         if sum(job.expires is None for job in jobs.values()) >= 4:
             return jsonify(error="В очереди уже четыре видео. Дождитесь окончания загрузки."), 429
         key = secrets.token_urlsafe(24)
-        job = Job(filename(analysis.title, choice), Path(cache.name) / key)
+        job = Job(filename(analysis.metadata["title"], choice), Path(cache.name) / key)
         jobs[key] = job
         pool.submit(run_job, job, analysis, choice)
     return jsonify(id=key), 202
@@ -222,7 +257,7 @@ def status(key):
         job = jobs.get(key)
         if not job:
             return jsonify(error="Файл больше не хранится на сервере. Скачайте видео заново."), 410
-        return jsonify(stage=job.stage, percent=job.percent, error=job.error,
+        return jsonify(stage=job.stage, percent=job.percent, error=job.error, streaming=bool(job.streaming),
                        size=job.file.stat().st_size if job.file else None)
 
 
@@ -231,17 +266,53 @@ def cancel(key):
     with lock:
         if job := jobs.get(key):
             job.cancelled = True
+            changes.notify_all()
             if job.expires:
                 job.expires = time.monotonic()
     return "", 204
+
+
+def growing_file(job):
+    # Read only bytes already written by yt-dlp. A short response is an
+    # interrupted transfer, never a successful truncated download.
+    def chunks():
+        with job.streaming.open("rb") as stream:
+            while stream.tell() < job.length:
+                with changes:
+                    if job.error or job.cancelled:
+                        break
+                    ready = job.file is not None
+                block = stream.read(min(128 * 1024, job.length - stream.tell()))
+                if block:
+                    yield block
+                elif ready:
+                    break
+                else:
+                    with changes:
+                        changes.wait(timeout=.25)
+
+    def release():
+        with lock:
+            job.readers -= 1
+
+    response = Response(chunks(), mimetype="application/octet-stream")
+    response.headers["Content-Disposition"] = "attachment; filename*=UTF-8''" + quote(job.name, safe="")
+    response.content_length = job.length
+    job.readers += 1
+    response.call_on_close(release)
+    return response
 
 
 @app.get("/api/files/<key>")
 def get_file(key):
     with lock:
         job = jobs.get(key)
-        if not job or job.cancelled or not job.file or not job.file.is_file():
+        if not job or job.cancelled or job.error:
             abort(404)
+        if not job.file:
+            if job.streaming and request.method == "GET" and not job.readers:
+                return growing_file(job)
+            abort(409)
         job.expires = time.monotonic() + TTL
         return send_file(job.file, download_name=job.name, as_attachment=True, conditional=True)
 

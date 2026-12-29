@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from copy import copy
+import threading
 from io import StringIO
 import re
 import shutil
@@ -219,15 +222,20 @@ def inspect_video(url, source):
     try:
         with YoutubeDL(tool_opts(logger)) as ydl:
             info = video_info(ydl.extract_info(url, download=False), source)
+            cookies = tuple(copy(c) for c in ydl.cookiejar)
     except DownloadError as err:
         raise friendly_error(err, logger, source) from None
     choices = format_choices(info["formats"])
     if not choices:
         raise MediaError("Площадка не вернула ни одного доступного варианта видео.")
+    ids = {i for c in choices for i in (c.video_id, c.audio_id) if i}
+    tracks = {f["format_id"]: dict(f, id=info["id"], title=info.get("title") or "Video",
+                                  extractor=info.get("extractor"), duration=info.get("duration"))
+              for f in info["formats"] if f.get("format_id") in ids}
     return dict(title=str(info.get("title") or "Видео")[:240], source=source,
                 author=str(info.get("uploader") or info.get("channel") or "")[:120],
                 duration=round(number(info.get("duration"))) or None,
-                thumbnail=thumbnail_url(info.get("thumbnail"), source)), choices
+                thumbnail=thumbnail_url(info.get("thumbnail"), source)), choices, (tracks, cookies)
 
 
 def check_signature(path, ext):
@@ -236,77 +244,94 @@ def check_signature(path, ext):
     return prefix[4:8] in {b"ftyp", b"moov", b"mdat", b"wide"} if ext in {"mp4", "mov"} else prefix.startswith(b"\x1a\x45\xdf\xa3")
 
 
-def prepare_video(url, source, choice, folder, update):
-    logger = Logger()
-    options = tool_opts(logger)
-    selector = choice.video_id + ("+" + choice.audio_id if choice.audio_id else "")
-    # Formats originate in yt-dlp. Only tolerate simple IDs in its selector syntax.
-    if not all(re.fullmatch(r"[A-Za-z0-9_.:-]+", v) for v in (choice.video_id, choice.audio_id) if v is not None):
-        raise MediaError("Этот вариант больше недоступен. Проверьте ссылку заново.")
+def prepare_video(snapshot, source, choice, folder, update, offer_stream):
+    tracks, cookies = snapshot
+    selected = [tracks[choice.video_id]]
+    if choice.audio_id:
+        selected.append(tracks[choice.audio_id])
+    completed = folder / f"video.{choice.ext}"
+    split = len(selected) == 2
+    direct = not split and selected[0].get("protocol") in {"http", "https"}
     progress = {}
-    expected = 2 if choice.audio_id else 1
+    mutex = threading.Lock()
+    stopped = threading.Event()
     next_check = 0
+    offered = False
 
     def check_space(needed):
         if shutil.disk_usage(folder).free < needed + 32 * 1024**2:
             raise MediaError("Мало места для временного файла. Освободите место или выберите меньшее разрешение.")
 
-    check_space(choice.size * expected if not choice.approx else 0)
+    check_space(choice.size * len(selected) if not choice.approx else 0)
 
-    def hook(event):
-        nonlocal next_check
-        absolute = str(event.get("filename") or "file")
-        current = number(event.get("downloaded_bytes"))
-        total = number(event.get("total_bytes")) or number(event.get("total_bytes_estimate"))
-        if event.get("status") == "finished":
-            current = total = number(event.get("total_bytes")) or current
-        if current:
-            progress[absolute] = (current, total)
-        written = sum(n for n, _ in progress.values())
-        if written >= next_check:
-            check_space(written if choice.audio_id else 0)
-            next_check = written + 8 * 1024**2
-        known_total = choice.size
-        if len(progress) == expected and all(n for _, n in progress.values()):
-            known_total = sum(n for _, n in progress.values())
-        percent = min(98, round(written * 100 / known_total)) if known_total else None
-        update("downloading", percent)
+    def report(index, event):
+        nonlocal next_check, offered
+        with mutex:
+            if stopped.is_set():
+                raise MediaError("Загрузка отменена.")
+            current = number(event.get("downloaded_bytes"))
+            total = number(event.get("total_bytes"))
+            if current:
+                progress[index] = (current, total)
+            written = sum(n for n, _ in progress.values())
+            if written >= next_check:
+                check_space(written if split else 0)
+                next_check = written + 8 * 1024**2
+            expected = choice.size
+            if len(progress) == len(selected) and all(t for _, t in progress.values()):
+                expected = sum(t for _, t in progress.values())
+            update("downloading", min(98, round(100 * written / expected)) if expected else None)
+            if (direct and not offered and current >= 65536 and total > current
+                    and completed.is_file() and check_signature(completed, choice.ext)):
+                offer_stream(completed, total)
+                offered = True
 
-    def post_hook(event):
-        if event.get("status") in {"started", "processing"}:
-            update("finishing", None)
-            if choice.audio_id and event.get("postprocessor") == "Merger" and event["status"] == "started":
-                check_space(sum(n for n, _ in progress.values()))
+    def fetch(index):
+        track = selected[index].copy()
+        logger = Logger()
+        options = tool_opts(logger)
+        options.update(nopart=True, progress_hooks=[lambda e: report(index, e)])
+        path = folder / f"track{index}.{track['ext']}" if split else completed
+        try:
+            with YoutubeDL(options) as ydl:
+                for cookie in cookies:
+                    ydl.cookiejar.set_cookie(copy(cookie))
+                ok, _ = ydl.dl(str(path), track)
+                if not ok or not path.is_file() or not path.stat().st_size:
+                    raise MediaError("Загрузка прервалась. Найдите видео ещё раз.")
+        except DownloadError as err:
+            raise friendly_error(err, logger, source) from None
+        return path
 
-    def match(info, *, incomplete=False):
-        if info.get("is_live") or info.get("live_status") in {"is_live", "is_upcoming", "post_live"}:
-            raise MediaError("Для трансляции дождитесь, когда площадка опубликует запись.")
-        update("preparing", None)
-        return None
+    inputs = []
+    if split:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            futures = [workers.submit(fetch, i) for i in range(2)]
+            try:
+                for future in as_completed(futures):
+                    future.result()
+            except Exception:
+                stopped.set()
+                raise
+            inputs = [f.result() for f in futures]
+    else:
+        fetch(0)
+        if not check_signature(completed, choice.ext):
+            inputs = [completed]
 
-    options.update(format=selector, merge_output_format=choice.ext, outtmpl=str(folder / "video.%(ext)s"),
-                   progress_hooks=[hook], postprocessor_hooks=[post_hook], match_filter=match)
-    try:
-        with YoutubeDL(options) as ydl:
-            video_info(ydl.extract_info(url, download=True), source)
-    except DownloadError as err:
-        if "requested format is not available" in str(err).lower():
-            raise MediaError("Качество больше недоступно. Проверьте ссылку заново.") from None
-        raise friendly_error(err, logger, source) from None
-    completed = folder / f"video.{choice.ext}"
-    if not completed.is_file() or completed.stat().st_size == 0:
-        if len(list(folder.glob("video.f*"))) and choice.audio_id:
-            raise MediaError("Не удалось объединить видео и звук. Попробуйте другое качество.")
-        raise MediaError("Файл не был загружен полностью. Попробуйте другое качество.")
-    if not check_signature(completed, choice.ext):
-        # Some progressive streams have a transport container despite their extension.
+    if inputs:
         update("finishing", None)
-        check_space(completed.stat().st_size)
-        remuxed = folder / f"remuxed.{choice.ext}"
-        result = subprocess.run([options["ffmpeg_location"], "-nostdin", "-v", "error", "-i", str(completed),
-                                 "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", str(remuxed)],
-                                capture_output=True, timeout=300)
-        if result.returncode or not remuxed.is_file() or not check_signature(remuxed, choice.ext):
-            raise MediaError("Площадка вернула файл в несовместимом формате. Попробуйте другое качество.")
-        remuxed.replace(completed)
+        check_space(sum(p.stat().st_size for p in inputs))
+        output = folder / f"merged.{choice.ext}"
+        args = [tool_opts(None)["ffmpeg_location"], "-nostdin", "-v", "error"]
+        for path in inputs:
+            args.extend(["-i", str(path)])
+        args.extend(["-map", "0:v:0", "-map", "1:a:0" if split else "0:a:0?", "-c", "copy", str(output)])
+        result = subprocess.run(args, capture_output=True, timeout=600)
+        if result.returncode or not output.is_file() or not check_signature(output, choice.ext):
+            raise MediaError("Не удалось собрать видео. Попробуйте другое качество.")
+        output.replace(completed)
+        if split:
+            for path in inputs:
+                path.unlink()
     return completed
