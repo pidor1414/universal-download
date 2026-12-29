@@ -1,0 +1,16 @@
+work/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.taste-skill/
+PRODUCT.md
+.env
+.env.*
+*.log
+*.part
+*.mp4
+*.webm
+*.mkv
+*.mov
+*.m4a

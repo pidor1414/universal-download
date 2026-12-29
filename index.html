@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#c7e4ff">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Universal Download — загрузчик видео с YouTube, X и TikTok с выбором качества и обработкой на вашем компьютере.">
+  <title>Universal Download — видео с YouTube, X и TikTok</title>
+  <link rel="icon" href="static/mark.svg" type="image/svg+xml">
+  <link rel="preload" href="static/cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="static/style.css">
+  <style>
+    a { font-weight:700 }
+    header > a:last-child { color:#102443; text-decoration:none; font-size:15px }
+    .lead { max-width:52ch; margin-inline:auto }
+    .launch { margin:30px auto 0; display:flex; flex-wrap:wrap; justify-content:center; gap:12px }
+    .launch a { display:inline-flex; align-items:center; justify-content:center; text-decoration:none; gap:10px }
+    .secondary { color:#16477f; background:#fff; font-size:17px; padding:0 24px; border-radius:16px; height:60px }
+    .secondary:hover { background:#f4faff }
+    .install { margin-top:23px; color:#36536e; font-size:15px; text-wrap:balance }
+    .install button { color:var(--ink-blue); text-decoration:underline; text-underline-offset:3px }
+    dialog li { margin-top:14px }
+    dialog a { overflow-wrap:anywhere }
+    dialog strong { color:#152f53 }
+    @media(max-width:600px) {
+      main { padding-block:15px 32px }
+      .launch { max-width:360px; gap:10px; margin-top:23px }
+      .launch a { width:100%; height:53px; font-size:16px }
+      .install { font-size:14px; margin-top:18px }
+      footer { padding-bottom:21px }
+    }
+  </style>
+</head>
+<body>
+  <div class="sky" aria-hidden="true"></div>
+  <header>
+    <a class="brand" href="./"><img src="static/mark.svg" alt="" width="42" height="35">Universal Download</a>
+    <a href="https://github.com/pidor1414/universal-download">GitHub</a>
+  </header>
+  <main>
+    <div class="art" aria-hidden="true"><img src="static/download.webp" alt="" width="232" height="180"></div>
+    <h1>Скачать видео по ссылке</h1>
+    <p class="lead">Выбирайте качество видео с YouTube, X и TikTok. Загрузчик работает на вашем компьютере и открывается в браузере.</p>
+    <div class="launch">
+      <a class="primary" href="https://github.com/pidor1414/universal-download/archive/refs/heads/main.zip">
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+        Скачать ZIP
+      </a>
+      <a class="secondary" href="http://127.0.0.1:8787/" target="_blank" rel="noopener noreferrer">
+        Открыть загрузчик
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+      </a>
+    </div>
+    <p class="install">Сначала распакуйте архив и запустите <strong>start.bat</strong>. <button aria-haspopup="dialog" id="how">Инструкция</button></p>
+  </main>
+  <footer>
+    <span>© 2026 Universal Download</span>
+    <a href="https://github.com/pidor1414/universal-download#readme">Документация</a>
+  </footer>
+  <dialog aria-labelledby="heading">
+    <form method="dialog"><button class="circle close" aria-label="Закрыть"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></form>
+    <h2 id="heading">Первый запуск в Windows</h2>
+    <ol>
+      <li>Установите <a href="https://www.python.org/downloads/windows/">Python 3.11 или новее</a>. Для YouTube рекомендуется также <a href="https://deno.com/">Deno</a> или <a href="https://nodejs.org/">Node.js 22+</a>.</li>
+      <li>Нажмите <strong>Скачать ZIP</strong> и распакуйте архив целиком.</li>
+      <li>Откройте <strong>start.bat</strong> двойным щелчком. При первом запуске компоненты установятся автоматически. Оставьте окно открытым.</li>
+      <li>Во вкладке загрузчика вставьте ссылку, нажмите <strong>Найти видео</strong>, выберите качество и скачайте файл.</li>
+    </ol>
+    <p>Если вкладка закрылась, нажмите «Открыть загрузчик». Для повторного запуска после перезагрузки используйте start.bat.</p>
+    <p><a href="https://github.com/pidor1414/universal-download#readme">Запуск в macOS и Linux</a></p>
+  </dialog>
+  <script>
+    document.querySelector('#how').addEventListener('click', () => document.querySelector('dialog').showModal());
+  </script>
+</body>
+</html>
