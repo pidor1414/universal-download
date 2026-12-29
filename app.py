@@ -20,7 +20,7 @@ from flask import Flask, Response, abort, jsonify, request, send_file
 from waitress import create_server
 from werkzeug.exceptions import HTTPException
 
-from media import Choice, MediaError, inspect_video, normalize_link, prepare_video
+from media import OUTPUTS, Choice, MediaError, inspect_video, normalize_link, prepare_video
 
 
 app = Flask(__name__)
@@ -104,21 +104,21 @@ def cleaner(idle_minutes):
                     return
 
 
-def filename(title, choice):
+def filename(title, choice, target):
     base = re.sub(r'[\\/:*?"<>|\x00-\x1f\u202a-\u202e\u2066-\u2069]', ' ', title)
     base = " ".join(base.split()).encode("utf-8")[:180].decode("utf-8", "ignore").strip(" .")
     suffix = f" ({choice.quality}p)" if choice.quality else ""
     if re.fullmatch(r"(?i)(?:con|prn|aux|nul|com\d|lpt\d)(?:\..*)?", base):
         base = "_" + base
-    return f"{base or 'Video'}{suffix}.{choice.ext}"
+    return f"{base or 'Video'}{suffix}.{target}"
 
 
-def run_job(job, analysis, choice):
+def run_job(job, analysis, choice, target):
     try:
         job.update("preparing", None)
         job.folder.mkdir()
         result = prepare_video(analysis.snapshot, analysis.source, choice, job.folder,
-                               job.update, job.offer_stream)
+                               job.update, job.offer_stream, target)
         with lock:
             job.update("ready", 100)
             job.file = result
@@ -129,7 +129,7 @@ def run_job(job, analysis, choice):
         with lock:
             if not job.readers:
                 shutil.rmtree(job.folder, ignore_errors=True)
-            if not job.cancelled:
+            if not job.cancelled and job.stage != "converting":
                 for key, entry in list(analyses.items()):
                     if entry is analysis:
                         del analyses[key]
@@ -206,7 +206,7 @@ def inspect():
 
 
 def analysis_response(key, entry):
-    return jsonify(**entry.metadata, id=key, url=entry.url,
+    return jsonify(**entry.metadata, id=key, url=entry.url, outputs=OUTPUTS,
                    formats=[f.public(i) for i, f in entry.formats.items()])
 
 
@@ -242,12 +242,15 @@ def create_job():
         choice = analysis.formats.get(data.get("format"))
         if not choice:
             raise MediaError("Выберите доступное качество видео.")
+        target = data.get("output", choice.ext)
+        if target not in OUTPUTS:
+            raise MediaError("Выберите формат из списка.")
         if sum(job.expires is None for job in jobs.values()) >= 4:
             return jsonify(error="В очереди уже четыре видео. Дождитесь окончания загрузки."), 429
         key = secrets.token_urlsafe(24)
-        job = Job(filename(analysis.metadata["title"], choice), Path(cache.name) / key)
+        job = Job(filename(analysis.metadata["title"], choice, target), Path(cache.name) / key)
         jobs[key] = job
-        pool.submit(run_job, job, analysis, choice)
+        pool.submit(run_job, job, analysis, choice, target)
     return jsonify(id=key), 202
 
 

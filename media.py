@@ -244,14 +244,77 @@ def check_signature(path, ext):
     return prefix[4:8] in {b"ftyp", b"moov", b"mdat", b"wide"} if ext in {"mp4", "mov"} else prefix.startswith(b"\x1a\x45\xdf\xa3")
 
 
-def prepare_video(snapshot, source, choice, folder, update, offer_stream):
+OUTPUTS = ("mp4", "mkv", "mov", "webm", "avi", "m4v", "wmv", "ts")
+
+
+def convert_video(path, target, track, update):
+    """Keep compatible streams intact and encode only where required."""
+    if target not in OUTPUTS:
+        raise MediaError("Выберите формат из списка.")
+    if path.suffix == "." + target:
+        return path
+    update("converting", 0)
+    dest = path.with_suffix("." + target)
+    progress = path.parent / "conversion.log"
+    args = [tool_opts(None)["ffmpeg_location"], "-nostdin", "-v", "error",
+            "-progress", str(progress), "-i", str(path), "-map", "0:v:0", "-map", "0:a:0?"]
+    if target == "mkv":
+        args += ["-c", "copy"]
+    else:
+        common = ["-pix_fmt", "yuv420p", "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]
+        if target == "webm":
+            args += common + ["-c:v", "libvpx-vp9", "-row-mt", "1", "-cpu-used", "4",
+                              "-crf", "28", "-b:v", "0", "-c:a", "libopus"]
+        elif target == "avi":
+            args += common + ["-c:v", "mpeg4", "-q:v", "3", "-c:a", "libmp3lame", "-ac", "2"]
+        elif target == "wmv":
+            args += common + ["-c:v", "wmv2", "-q:v", "3", "-c:a", "wmav2", "-ac", "2", "-ar", "44100"]
+        else:
+            if codec_is(track.get("vcodec"), "avc1", "h264"):
+                args += ["-c:v", "copy"]
+            else:
+                args += common + ["-c:v", "libx264", "-preset", "veryfast", "-crf", "19"]
+            if codec_is(track.get("acodec"), "mp4a", "aac"):
+                args += ["-c:a", "copy"]
+            else:
+                args += ["-c:a", "aac", "-b:a", "160k"]
+            args += ["-f", {"m4v": "mp4", "ts": "mpegts"}.get(target, target)]
+        args += ["-threads", "4"]
+    duration = number(track.get("duration"))
+    with subprocess.Popen([*args, str(dest)], stderr=subprocess.DEVNULL) as process:
+        try:
+            while process.poll() is None:
+                if shutil.disk_usage(path.parent).free < 32 * 1024**2:
+                    raise MediaError("Недостаточно места для конвертации.")
+                percent = None
+                if duration and progress.exists():
+                    with progress.open("rb") as log:
+                        log.seek(max(0, progress.stat().st_size - 2048))
+                        times = re.findall(rb"out_time_us=(\d+)", log.read())
+                    if times:
+                        percent = min(99, int(int(times[-1]) / (duration * 10000)))
+                update("converting", percent)
+                try:
+                    process.wait(timeout=.4)
+                except subprocess.TimeoutExpired:
+                    continue
+        finally:
+            if process.poll() is None:
+                process.kill()
+    if process.returncode or not dest.is_file() or not dest.stat().st_size:
+        raise MediaError("Не удалось преобразовать видео в " + target.upper() + ". Выберите исходный формат.")
+    path.unlink()
+    return dest
+
+
+def prepare_video(snapshot, source, choice, folder, update, offer_stream, target=None):
     tracks, cookies = snapshot
     selected = [tracks[choice.video_id]]
     if choice.audio_id:
         selected.append(tracks[choice.audio_id])
     completed = folder / f"video.{choice.ext}"
     split = len(selected) == 2
-    direct = not split and selected[0].get("protocol") in {"http", "https"}
+    direct = target in (None, choice.ext) and not split and selected[0].get("protocol") in {"http", "https"}
     progress = {}
     mutex = threading.Lock()
     stopped = threading.Event()
@@ -334,4 +397,7 @@ def prepare_video(snapshot, source, choice, folder, update, offer_stream):
         if split:
             for path in inputs:
                 path.unlink()
+    if target and target != choice.ext:
+        track = dict(selected[0], acodec=selected[-1].get("acodec"))
+        return convert_video(completed, target, track, update)
     return completed
