@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 620 200" fill="none">
+  <defs>
+    <path id="star" d="M0-12C1.4-3 3-1.6 12 0 3 1.5 1.5 3 0 12-1.5 3-3 1.5-12 0-3-1.5-1.5-3 0-12"/>
+  </defs>
+  <g fill="#fff">
+    <use href="#star" transform="translate(145 68) scale(.93)"/>
+    <use href="#star" transform="translate(436 111) scale(.72)"/>
+    <use href="#star" transform="translate(505 54) scale(.53)"/>
+    <circle cx="103" cy="48" r="3.1"/><circle cx="541" cy="137" r="3"/>
+  </g>
+  <g fill="#529dff">
+    <use href="#star" transform="translate(179 123) scale(.51)"/>
+    <use href="#star" transform="translate(459 54) scale(.97)"/>
+    <circle cx="202" cy="34" r="2.6"/><circle cx="490" cy="158" r="2.4"/>
+  </g>
+  <g stroke="#68a7f5" stroke-dasharray="4.3 7" stroke-linecap="round" stroke-width="1.7" opacity=".8">
+    <path d="M10 112c50 32 127 26 104-4-26-26-33 47 49 53 24 2 47-3 72-15"/>
+    <path d="M399 149c54 8 87-20 103-45 16-29-18-27-15-4 3 22 68 18 105-18"/>
+  </g>
+</svg>
